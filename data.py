@@ -76,11 +76,12 @@ def randomPeper(img):
 class SalObjDataset(data.Dataset):
     def __init__(self, image_root, gt_root, depth_root, trainsize):
         self.trainsize = trainsize
-        self.images = [image_root + f for f in os.listdir(image_root) if f.endswith('.jpg')]
-        self.gts = [gt_root + f for f in os.listdir(gt_root) if f.endswith('.png')
-                    or f.endswith('.jpg')]
-        self.depths=[depth_root + f for f in os.listdir(depth_root) if f.endswith('.jpg')
-                    or f.endswith('.png')]
+
+        image_files = [f for f in os.listdir(image_root) if f.endswith('.bmp')]
+        self.images = [os.path.join(image_root, f) for f in image_files]
+        self.gts = [os.path.join(gt_root, os.path.splitext(f)[0] + '.png') for f in image_files]
+        self.depths = [os.path.join(depth_root, os.path.splitext(f)[0] + '.tiff') for f in image_files]
+
         self.images = sorted(self.images)
         self.gts = sorted(self.gts)
         self.depths=sorted(self.depths)
@@ -93,12 +94,16 @@ class SalObjDataset(data.Dataset):
         self.gt_transform = transforms.Compose([
             transforms.Resize((self.trainsize, self.trainsize)),
             transforms.ToTensor()])
-        self.depths_transform = transforms.Compose([transforms.Resize((self.trainsize, self.trainsize)),transforms.ToTensor()])
+        self.depths_transform = transforms.Compose([
+            transforms.Resize((self.trainsize, self.trainsize)),
+            transforms.ToTensor(),
+            transforms.Lambda(lambda x: x.float().div(65535))
+        ])
 
     def __getitem__(self, index):
         image = self.rgb_loader(self.images[index])
         gt = self.binary_loader(self.gts[index])
-        depth=self.binary_loader(self.depths[index])
+        depth=self.depth_loader(self.depths[index])
         image,gt,depth =cv_random_flip(image,gt,depth)
         image,gt,depth=randomCrop(image, gt,depth)
         image,gt,depth=randomRotation(image, gt,depth)
@@ -110,15 +115,12 @@ class SalObjDataset(data.Dataset):
         return image, gt, depth
 
     def filter_files(self):
-        assert len(self.images) == len(self.gts) and len(self.gts)==len(self.images)
+        assert len(self.images) == len(self.gts) and len(self.gts)==len(self.depths)
         images = []
         gts = []
         depths=[]
         for img_path, gt_path,depth_path in zip(self.images, self.gts, self.depths):
-            img = Image.open(img_path)
-            gt = Image.open(gt_path)
-            depth= Image.open(depth_path)
-            if img.size == gt.size and gt.size==depth.size:
+            if os.path.exists(img_path) and os.path.exists(gt_path) and os.path.exists(depth_path):
                 images.append(img_path)
                 gts.append(gt_path)
                 depths.append(depth_path)
@@ -129,12 +131,17 @@ class SalObjDataset(data.Dataset):
     def rgb_loader(self, path):
         with open(path, 'rb') as f:
             img = Image.open(f)
-            return img.convert('RGB')
+            return img.convert('RGB').copy()
 
     def binary_loader(self, path):
         with open(path, 'rb') as f:
             img = Image.open(f)
-            return img.convert('L')
+            return img.convert('L').copy()
+
+    def depth_loader(self, path):
+        with open(path, 'rb') as f:
+            img = Image.open(f)
+            return img.copy()
 
     def resize(self, img, gt, depth):
         assert img.size == gt.size and gt.size==depth.size
@@ -161,49 +168,70 @@ def get_loader(image_root, gt_root,depth_root, batchsize, trainsize, shuffle=Tru
 
 #test dataset and loader
 class test_dataset:
-    def __init__(self, image_root, gt_root,depth_root, testsize):
+    def __init__(self, image_root, gt_root, depth_root, testsize):
         self.testsize = testsize
-        self.images = [image_root + f for f in os.listdir(image_root) if f.endswith('.jpg')]
-        self.gts = [gt_root + f for f in os.listdir(gt_root) if f.endswith('.jpg')
-                       or f.endswith('.png')]
-        self.depths=[depth_root + f for f in os.listdir(depth_root) if f.endswith('.bmp')
-                    or f.endswith('.png') or f.endswith('.jpg')]
+        self.gt_root = gt_root
+        image_files = [f for f in os.listdir(image_root) if f.endswith('.bmp')]
+        self.images = [os.path.join(image_root, f) for f in image_files]
+        self.depths = [os.path.join(depth_root, os.path.splitext(f)[0] + '.tiff') for f in image_files]
+        if self.gt_root is not None:
+            self.gts = [os.path.join(self.gt_root, os.path.splitext(f)[0] + '.png') for f in image_files]
+            self.gts = sorted(self.gts)
+
         self.images = sorted(self.images)
-        self.gts = sorted(self.gts)
-        self.depths=sorted(self.depths)
+        self.depths = sorted(self.depths)
+
         self.transform = transforms.Compose([
             transforms.Resize((self.testsize, self.testsize)),
             transforms.ToTensor(),
             transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])])
         self.gt_transform = transforms.ToTensor()
-        self.depths_transform = transforms.Compose([transforms.Resize((self.testsize, self.testsize)),transforms.ToTensor()])
+        self.depths_transform = transforms.Compose([
+            transforms.Resize((self.testsize, self.testsize)),
+            transforms.ToTensor(),
+            transforms.Lambda(lambda x: x.float().div(65535))
+        ])
         self.size = len(self.images)
         self.index = 0
 
     def load_data(self):
         image = self.rgb_loader(self.images[self.index])
+        image_for_post = image
+
+        depth = self.depth_loader(self.depths[self.index])
+
+        name = os.path.basename(self.images[self.index])
+        if name.endswith('.bmp'):
+            name = os.path.splitext(name)[0] + '.png'
+
+        gt = None
+        if self.gt_root is not None:
+            gt = self.binary_loader(self.gts[self.index])
+        else:
+            # create a dummy gt with correct size if no gt is available
+            gt = Image.new('L', image_for_post.size)
+
         image = self.transform(image).unsqueeze(0)
-        gt = self.binary_loader(self.gts[self.index])
-        depth=self.binary_loader(self.depths[self.index])
-        depth=self.depths_transform(depth).unsqueeze(0)
-        name = self.images[self.index].split('/')[-1]
-        image_for_post=self.rgb_loader(self.images[self.index])
-        image_for_post=image_for_post.resize(gt.size)
-        if name.endswith('.jpg'):
-            name = name.split('.jpg')[0] + '.png'
+        depth = self.depths_transform(depth).unsqueeze(0)
+
         self.index += 1
         self.index = self.index % self.size
-        return image, gt,depth, name,np.array(image_for_post)
+        return image, gt, depth, name, np.array(image_for_post)
 
     def rgb_loader(self, path):
         with open(path, 'rb') as f:
             img = Image.open(f)
-            return img.convert('RGB')
+            return img.convert('RGB').copy()
 
     def binary_loader(self, path):
         with open(path, 'rb') as f:
             img = Image.open(f)
-            return img.convert('L')
+            return img.convert('L').copy()
+
+    def depth_loader(self, path):
+        with open(path, 'rb') as f:
+            img = Image.open(f)
+            return img.copy()
+
     def __len__(self):
         return self.size
-

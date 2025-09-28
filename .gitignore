@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Output
+output/
+
+# Dummy Data
+dummy_datasets/
+
+# IDE settings
+.vscode/
+.idea/

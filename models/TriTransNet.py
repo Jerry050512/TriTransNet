@@ -67,7 +67,7 @@ class TriTransNet(nn.Module):
         self.config = config
         config_vit = CONFIGS_ViT_seg[config.vit_name]
 
-        self.net = ViT_seg(config_vit, img_size=config.img_size).cuda()
+        self.net = ViT_seg(config_vit, img_size=config.img_size)
         self.net.load_from(weights=np.load(config_vit.pretrained_path))
 
         self.upsample2 = nn.Upsample(scale_factor=2, mode='bilinear', align_corners=True)
@@ -293,20 +293,16 @@ class TriTransNet(nn.Module):
         assert len(all_params.keys()) == len(self.resnet.state_dict().keys())
         self.resnet.load_state_dict(all_params)
 
-        all_params = {}
-        for k, v in self.resnet_depth.state_dict().items():
-            if k == 'conv1.weight':
-                all_params[k] = torch.nn.init.normal_(v, mean=0, std=1)
-            elif k in pretrained_dict.keys():
-                v = pretrained_dict[k]
-                all_params[k] = v
-            elif '_1' in k:
-                name = k.split('_1')[0] + k.split('_1')[1]
-                v = pretrained_dict[name]
-                all_params[k] = v
-            elif '_2' in k:
-                name = k.split('_2')[0] + k.split('_2')[1]
-                v = pretrained_dict[name]
-                all_params[k] = v
-        assert len(all_params.keys()) == len(self.resnet_depth.state_dict().keys())
-        self.resnet_depth.load_state_dict(all_params)
+        # Initialize ResNet-D
+        # Get the pretrained state dict
+        depth_pretrained_dict = res50.state_dict()
+        # Get the model's state dict
+        model_dict = self.resnet_depth.state_dict()
+        # Remove the first convolutional layer's weights from the pretrained dict
+        del depth_pretrained_dict['conv1.weight']
+        # Filter out unnecessary keys from the pretrained dict
+        depth_pretrained_dict = {k: v for k, v in depth_pretrained_dict.items() if k in model_dict}
+        # Overwrite entries in the existing state dict
+        model_dict.update(depth_pretrained_dict)
+        # Load the new state dict
+        self.resnet_depth.load_state_dict(model_dict)
